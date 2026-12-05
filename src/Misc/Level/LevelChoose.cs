@@ -223,6 +223,7 @@ public class LevelChoose : Control
 		{
 			XWModLevelSession.Clear();
 			currentChapterList = (Godot.Collections.Array)ResourceManager.Instance.LEVELS[Global.Instance.currentLevelChoose]["Chapter"];
+			PvzCustom.PvzTrialLevelInjector.Inject(currentChapterList, Global.Instance.currentLevelChoose);
 		}
 		if (!IsModBrowser || _showingModCatalogs)
 		{
@@ -436,18 +437,29 @@ public class LevelChoose : Control
 			}
 			string text = GameSaveManager.Instance.GetKeyValue("CurrentDifficult").AsString();
 			chapterMenu.Set("alive", true);
-			GameSaveManager.Instance.SetKeyValue($"AdventureChapter{currentChapterIndex + 1}Index", id);
-			GameSaveManager.Instance.Save();
 			Dictionary dictionary = (Dictionary)((Godot.Collections.Array)currentChapter["Level"])[id];
 			Dictionary dictionary2 = (Dictionary)dictionary["Level"];
-			if (dictionary2[text].AsString() != "")
+			string levelPath = ((dictionary2[text].AsString() != "") ? dictionary2[text].AsString() : dictionary2["Normal"].AsString());
+			if (PvzCustom.PvzTrialLevelInjector.IsTrialChapter(currentChapter))
 			{
-				TowerDefenseManager.Instance.currentLevelConfig = GD.Load<TowerDefenseLevelConfig>(dictionary2[text].AsString());
+				// 每日试炼：关卡由代码生成，不读 pck 资源、不写章节存档、不走多人同步。
+				if (!PvzCustom.PvzTrialLevelGenerator.TryParsePath(levelPath, out var trialSeed, out var trialTier))
+				{
+					GD.PushError("[PvzTrial] 无法解析试炼关卡路径: " + levelPath);
+					break;
+				}
+				TowerDefenseLevelConfig trialConfig = PvzCustom.PvzTrialLevelGenerator.CreateConfig(trialSeed, trialTier);
+				TowerDefenseManager.Instance.currentLevelConfig = trialConfig;
+				Global.Instance.currentLevelId = id;
+				Global.Instance.enterLevelMode = "LoadLevel";
+				Global.Instance.isEditor = false;
+				GD.Print($"[PvzTrial] seed={trialSeed} tier={trialTier} map={trialConfig.map} waves={trialConfig.waveManager?.wave?.Count ?? 0}");
+				SceneManager.Instance.ChangeScene("TowerDefense");
+				break;
 			}
-			else
-			{
-				TowerDefenseManager.Instance.currentLevelConfig = GD.Load<TowerDefenseLevelConfig>(dictionary2["Normal"].AsString());
-			}
+			GameSaveManager.Instance.SetKeyValue($"AdventureChapter{currentChapterIndex + 1}Index", id);
+			GameSaveManager.Instance.Save();
+			TowerDefenseManager.Instance.currentLevelConfig = GD.Load<TowerDefenseLevelConfig>(levelPath);
 			Global.Instance.currentLevelId = id;
 			Global.Instance.enterLevelMode = "LevelChoose";
 			if (Global.Instance.isMultiplayerMode && MultiPlayerManager.Instance.isHost)

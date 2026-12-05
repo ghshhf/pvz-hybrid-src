@@ -9,3 +9,6 @@ obj/
 build*.log
 headless_verbose*.log
 tools/last-run.log
+
+# 无头验证日志
+tools/trial-*.log

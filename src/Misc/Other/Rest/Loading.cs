@@ -481,6 +481,7 @@ public class Loading : Control
 			end_IL_012b:;
 		}
 		AudioManager.Instance.AudioPlay("MainMenu", AudioManagerEnum.TYPE.MUSIC);
+		PvzCustom.PvzTrialAutostart.TryStart();
 	}
 
 	private void LoadFailed(string error)

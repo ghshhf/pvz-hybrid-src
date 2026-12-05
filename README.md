@@ -131,3 +131,36 @@ GodotPlugins.Game/
 ## 能拿它做什么
 
 有了能编译的源码，做新植物、新僵尸、新关卡从"只能写 mod 钩子"变成"可以直接改逻辑并重新编译"。官方 mod 体系（`.pmod` / `mod.json` v3 / Roslyn 脚本 mod，钩子如 `damage.calculate.v1`、`plant.placement.v1`、`plant.cost.v1`）依然可用，两条路可以混着走：轻量逻辑用 mod，涉及深层数据结构改造走源码编译。
+
+## 每日试炼（源码层新增玩法）
+
+`src/Custom/` 下的类实现了完全由代码生成的关卡模式，不依赖任何新美术或场景资源：
+
+| 文件 | 作用 |
+|---|---|
+| `PvzTrialLevelGenerator.cs` | 按种子生成关卡数据（与 pck 内关卡 JSON 同构），交给游戏自己的 `TowerDefenseLevelConfig.Init()` 解析。波次按前/中/后三层僵尸池递增，困难档改用预设卡组 |
+| `PvzTrialData.cs` | 自动生成的数据表：三层僵尸池（按在原版关卡中出现的相对位置分层）、24 组真实预设卡组、地图白名单 |
+| `PvzTrialLevelInjector.cs` | 把「每日试炼」章节注入关卡选择界面。只改 `LevelChoose` 自己的章节列表，不动 `ResourceManager.LEVELS`，因此不影响多人同步与通关进度统计 |
+| `PvzTrialAutostart.cs` | 无头验证入口（见下） |
+
+进入方式：主菜单 → 挑战 → 每日试炼（简单 / 普通 / 困难），每天按日期换种子，同一天同一关卡。
+
+数据表由 `tools/gen_trial_data.py` 从 869 个原版关卡 JSON 统计得出。僵尸池已剔除依赖特殊地形或关卡事件的种类（气球、矿工、蹦极、海豚、传送门等），保证在白名单地图上可玩。
+
+### 无头验证
+
+```
+# 直接进一局生成的关卡，45 秒后打印波次状态并退出
+exe --headless --pvz-trial=20261205/2 --pvz-trial-report=45
+
+# 进关卡选择界面，打印章节列表（验证界面注入）
+exe --headless --pvz-trial-catalog
+```
+
+实测（2026-12-05）：
+
+- `--pvz-trial=20261205/2` → `[PvzTrial] report wave=1 final=False running=True`，日志 0 ERROR
+- `--pvz-trial-catalog` → `chapters=3 menuChildren=3`，含 `每日试炼 trial=True levels=3`
+- 自选卡组档（简单/普通）会停在选卡界面等玩家操作，无头下 `wave=0 running=False` 属预期
+
+落到反编译文件的改动（`LevelChoose.cs` / `Loading.cs` / `MainMenu.cs`）用 `tools/patch_level_choose.py` 做字节级替换，保持原文件 CRLF 行尾，避免整文件 diff。

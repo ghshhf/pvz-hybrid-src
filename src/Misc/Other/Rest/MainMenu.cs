@@ -233,6 +233,7 @@ public class MainMenu : Control
 		XWModRuntimeSession.MountUi(this);
 		XWModPresentation.MountMainMenu(this);
 		await XWModManager.NotifyMainMenuReadyAsync();
+		PvzCustom.PvzTrialAutostart.TryStart();
 	}
 
 	public override void _PhysicsProcess(double delta)
