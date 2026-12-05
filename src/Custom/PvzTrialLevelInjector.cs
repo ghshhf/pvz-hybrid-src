@@ -4,49 +4,37 @@ using Godot.Collections;
 namespace PvzCustom;
 
 /// <summary>
-/// 把「每日试炼」章节注入到关卡选择界面的章节列表里。
+/// 把试炼章节注入到关卡选择界面的章节列表里。
 /// 只改 <see cref="LevelChoose"/> 自己的 currentChapterList，不动
 /// ResourceManager.LEVELS，因此不影响多人模式同步和通关进度统计。
-/// 章节与关卡图标复用挑战模式已有的 uid，不引入任何新美术资源。
+/// 章节名、目标目录、图标 uid 全部来自外置配置，不写死在这里。
+/// 配置不可用时直接不注入——宁可没有试炼，也不冒出一局数值不明的关卡。
 /// </summary>
 public static class PvzTrialLevelInjector
 {
 	/// <summary>章节条目标记键，Select() 用它识别试炼章节。</summary>
 	public const string ChapterFlagKey = "PvzTrial";
 
-	private const string CatalogKey = "Challenge";
-
-	private const string ChapterName = "每日试炼";
-
-	private const string ChapterUnlockImage = "uid://bshcwntp2e2qp";
-
-	private const string ChapterBackground = "uid://bk00lqvvwr3bt";
-
-	private const string ChapterBuilding = "uid://btx8mrftr7l8x";
-
-	private static readonly string[] LevelIcons =
-	{
-		"uid://dulje5hxpcwr0",
-		"uid://dxh1af8b0drsg",
-		"uid://dnvthf4tlyh4k"
-	};
-
 	public static void Inject(Array chapterList, string catalogKey)
 	{
-		if (chapterList == null || catalogKey != CatalogKey || ContainsTrialChapter(chapterList))
+		if (chapterList == null || !PvzTrialConfig.TryLoad())
+		{
+			return;
+		}
+		if (catalogKey != PvzTrialConfig.CatalogKey || ContainsTrialChapter(chapterList))
 		{
 			return;
 		}
 
 		int seed = PvzTrialLevelGenerator.TodaySeed();
 		Array levels = new Array();
-		for (int tier = 0; tier < PvzTrialLevelGenerator.TierCount; tier++)
+		for (int tier = 0; tier < PvzTrialConfig.TierCount; tier++)
 		{
 			levels.Add(new Dictionary
 			{
 				["OpenKey"] = "",
 				["SaveKey"] = "",
-				["UnlockImage"] = LevelIcons[tier % LevelIcons.Length],
+				["UnlockImage"] = PvzTrialConfig.LevelIcons[tier % PvzTrialConfig.LevelIcons.Length],
 				["Level"] = new Dictionary
 				{
 					["Normal"] = PvzTrialLevelGenerator.BuildPath(seed, tier),
@@ -58,12 +46,12 @@ public static class PvzTrialLevelInjector
 
 		chapterList.Add(new Dictionary
 		{
-			["Name"] = ChapterName,
+			["Name"] = PvzTrialConfig.ChapterName,
 			["OpenKey"] = "",
-			["UnlockImage"] = ChapterUnlockImage,
+			["UnlockImage"] = PvzTrialConfig.ChapterUnlockImage,
 			["LockImage"] = "",
-			["Background"] = ChapterBackground,
-			["Building"] = ChapterBuilding,
+			["Background"] = PvzTrialConfig.ChapterBackground,
+			["Building"] = PvzTrialConfig.ChapterBuilding,
 			[ChapterFlagKey] = true,
 			["Level"] = levels
 		});

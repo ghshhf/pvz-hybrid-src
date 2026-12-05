@@ -10,23 +10,17 @@ namespace PvzCustom;
 /// 关卡数据与 pck 内的关卡 JSON 同构，构造后走游戏自己的
 /// <see cref="TowerDefenseLevelConfig.Init"/> 解析，因此不需要任何新美术/场景资源。
 /// 同一种子 + 同一难度档必然生成同一关卡（纯函数），便于复现和调参。
+/// 数值、名称、池子全部来自 <see cref="PvzTrialConfig"/> 的外置 JSON，本类不写死任何内容。
 /// </summary>
 public static class PvzTrialLevelGenerator
 {
 	/// <summary>关卡条目里用来替代 res:// 路径的伪路径前缀。</summary>
 	public const string PathPrefix = "pvztrial://";
 
-	public const int TierCount = 3;
+	/// <summary>词缀名写进角色 metadata 的键，标签层据此显示。</summary>
+	public const string AffixMetaKey = "pvz_affix";
 
-	public static readonly string[] TierNames = { "简单", "普通", "困难" };
-
-	private const int EarlyCost = 1;
-
-	private const int MidCost = 2;
-
-	private const int LateCost = 4;
-
-	private const int DynamicSlotCount = 7;
+	public static int TierCount => PvzTrialConfig.TierCount;
 
 	public static int TodaySeed()
 	{
@@ -58,7 +52,7 @@ public static class PvzTrialLevelGenerator
 
 	public static string BuildPath(int seed, int tier)
 	{
-		return $"{PathPrefix}{seed}/{Math.Clamp(tier, 0, TierCount - 1)}";
+		return $"{PathPrefix}{seed}/{Math.Clamp(tier, 0, Math.Max(0, TierCount - 1))}";
 	}
 
 	public static TowerDefenseLevelConfig CreateConfig(int seed, int tier)
@@ -81,47 +75,27 @@ public static class PvzTrialLevelGenerator
 
 	public static Dictionary BuildLevelData(int seed, int tier)
 	{
-		int tierIndex = Math.Clamp(tier, 0, TierCount - 1);
+		if (!PvzTrialConfig.TryLoad() || PvzTrialConfig.TierCount == 0)
+		{
+			return new Dictionary();
+		}
+		int tierIndex = Math.Clamp(tier, 0, PvzTrialConfig.TierCount - 1);
+		PvzTrialTier cfg = PvzTrialConfig.Tiers[tierIndex];
 		Random rng = new Random(unchecked(seed * 31 + tierIndex));
 
-		int waveCount = tierIndex switch
-		{
-			0 => 10,
-			1 => 16,
-			_ => 22
-		};
-		double baseBudget = tierIndex switch
-		{
-			0 => 2.0,
-			1 => 3.0,
-			_ => 4.0
-		};
-		double budgetGrowth = tierIndex switch
-		{
-			0 => 0.5,
-			1 => 0.8,
-			_ => 1.1
-		};
-		int flagInterval = tierIndex switch
-		{
-			0 => 5,
-			1 => 6,
-			_ => 8
-		};
-		long beginSun = tierIndex switch
-		{
-			0 => 500L,
-			1 => 300L,
-			_ => 150L
-		};
-		string map = PvzTrialData.Maps[rng.Next(PvzTrialData.Maps.Length)];
+		string map = PvzTrialConfig.Maps[rng.Next(PvzTrialConfig.Maps.Length)];
+		int dynamicSlots = ReadDynamicSlotCount();
 
 		Array waves = new Array();
-		for (int i = 0; i < waveCount; i++)
+		for (int i = 0; i < cfg.WaveCount; i++)
 		{
-			double progress = waveCount > 1 ? (double)i / (waveCount - 1) : 0.0;
-			double budget = baseBudget + i * budgetGrowth;
-			int slots = progress < 0.4 ? 2 : 3;
+			double progress = cfg.WaveCount > 1 ? (double)i / (cfg.WaveCount - 1) : 0.0;
+			double budget = cfg.BaseBudget + i * cfg.BudgetGrowth;
+			int slots = progress < PvzTrialConfig.EarlyProgress ? cfg.SlotsEarly : cfg.SlotsLate;
+			if (slots < 1)
+			{
+				slots = 1;
+			}
 			double slotBudget = budget / slots;
 
 			Array spawns = new Array();
@@ -131,38 +105,43 @@ public static class PvzTrialLevelGenerator
 				int cost = PickCost(progress, slot);
 				string zombie = WeightedPick(pool, rng);
 				int num = Math.Max(1, (int)Math.Floor(slotBudget / cost));
-				spawns.Add(new Dictionary
+				Dictionary spawn = new Dictionary
 				{
 					["Line"] = -1,
 					["Num"] = num,
 					["Zombie"] = zombie
-				});
+				};
+				// 词缀按概率挂在整组 spawn 上，组内每只僵尸都带同一条。
+				TryAttachZombieAffix(spawn, cfg, tierIndex, rng);
+				spawns.Add(spawn);
 			}
 
-			bool flagWave = flagInterval > 0 && (i + 1) % flagInterval == 0;
+			bool flagWave = cfg.FlagInterval > 0 && (i + 1) % cfg.FlagInterval == 0;
 			if (flagWave)
 			{
 				spawns.Add(new Dictionary
 				{
 					["Line"] = -1,
 					["Num"] = 1,
-					["Zombie"] = "ZombieFlag"
+					["Zombie"] = ReadFlagZombie()
 				});
 			}
 
-			// 收尾两波至少有一只重型僵尸，普通档以上才加，避免简单档劝退。
-			if (i >= waveCount - 2 && tierIndex >= 1)
+			// 收尾几波至少有一只重型僵尸。
+			if (cfg.FinalHeavyWaves > 0 && i >= cfg.WaveCount - cfg.FinalHeavyWaves)
 			{
-				spawns.Add(new Dictionary
+				Dictionary heavy = new Dictionary
 				{
 					["Line"] = -1,
 					["Num"] = 1,
-					["Zombie"] = WeightedPick(PvzTrialData.LateZombies, rng)
-				});
+					["Zombie"] = WeightedPick(PvzTrialConfig.LateZombies, rng)
+				};
+				TryAttachZombieAffix(heavy, cfg, tierIndex, rng);
+				spawns.Add(heavy);
 			}
 
 			Array plantfood = new Array();
-			for (int s = 0; s < DynamicSlotCount; s++)
+			for (int s = 0; s < dynamicSlots; s++)
 			{
 				plantfood.Add(0);
 			}
@@ -176,120 +155,260 @@ public static class PvzTrialLevelGenerator
 		}
 
 		Array dynamic = new Array();
-		for (int s = 0; s < DynamicSlotCount; s++)
+		for (int s = 0; s < dynamicSlots; s++)
 		{
 			dynamic.Add(new Dictionary());
 		}
 
-		Dictionary packetBank;
-		if (tierIndex >= 2)
+		Dictionary packetBank = BuildPacketBank(cfg, tierIndex, rng);
+
+		Dictionary level = CopyDict(PvzTrialConfig.LevelDefaults);
+		level["Name"] = $"Trial{seed}_{tierIndex}";
+		level["Description"] = $"{PvzTrialConfig.ChapterName} {seed} · {cfg.Name}";
+		level["LevelName"] = $"{PvzTrialConfig.ChapterName} · {cfg.Name}";
+		level["LevelNumber"] = tierIndex + 1;
+		level["Map"] = map;
+		level["PacketBank"] = packetBank;
+		level["SunManager"] = BuildSunManager(cfg);
+		level["WaveManager"] = BuildWaveManager(cfg, waves, dynamic);
+		return level;
+	}
+
+	private static Dictionary BuildPacketBank(PvzTrialTier cfg, int tierIndex, Random rng)
+	{
+		if (!cfg.UsePresetDeck || PvzTrialConfig.Decks.Length == 0)
 		{
-			string[] deck = PvzTrialData.Decks[rng.Next(PvzTrialData.Decks.Length)];
-			Array deckValue = new Array();
-			foreach (string packet in deck)
-			{
-				deckValue.Add(packet);
-			}
-			packetBank = new Dictionary
-			{
-				["Method"] = "Preset",
-				["Value"] = deckValue
-			};
-		}
-		else
-		{
-			packetBank = new Dictionary
+			return new Dictionary
 			{
 				["Method"] = "Choose",
-				["Type"] = "GeneralPlant",
+				["Type"] = ReadChooseBankType(),
 				["Value"] = new Array()
 			};
 		}
 
+		string[] deck = PvzTrialConfig.Decks[rng.Next(PvzTrialConfig.Decks.Length)];
+		Array deckValue = new Array();
+		foreach (string packet in deck)
+		{
+			Dictionary entry = new Dictionary { ["PacketName"] = packet };
+			TryAttachPlantAffix(entry, cfg, tierIndex, rng);
+			deckValue.Add(entry);
+		}
 		return new Dictionary
 		{
-			["Name"] = $"Trial{seed}_{tierIndex}",
-			["Description"] = $"每日试炼 {seed} · {TierNames[tierIndex]}",
-			["LevelName"] = $"每日试炼 · {TierNames[tierIndex]}",
-			["LevelNumber"] = tierIndex + 1,
-			["NextLevel"] = "",
-			["HomeWorld"] = "Morden",
-			["Talk"] = "",
-			["Tutorial"] = "",
-			["Map"] = map,
-			["BGM"] = "Frontlawn",
-			["Reward"] = new Dictionary
-			{
-				["RewardType"] = "Coin",
-				["RewardFirst"] = 2000
-			},
-			["Event"] = new Dictionary
-			{
-				["EventInit"] = new Array(),
-				["EventReady"] = new Array(),
-				["EventStart"] = new Array()
-			},
-			["PreSpawn"] = new Dictionary
-			{
-				["Packet"] = new Array()
-			},
-			["PacketBank"] = packetBank,
-			["SunManager"] = new Dictionary
-			{
-				["Open"] = true,
-				["Begin"] = beginSun,
-				["SpawnInterval"] = 12,
-				["SpawnNum"] = 50,
-				["MovingMethod"] = "Land"
-			},
-			["WaveManager"] = new Dictionary
-			{
-				["BeginCol"] = 20,
-				["SpawnColStart"] = 5,
-				["SpawnColEnd"] = 20,
-				["FlagZombie"] = "ZombieFlag",
-				["FlagWaveInterval"] = flagInterval,
-				["MaxNextWaveHealthPercentage"] = 0.3,
-				["MinNextWaveHealthPercentage"] = 0.15,
-				["Dynamic"] = dynamic,
-				["Wave"] = waves
-			}
+			["Method"] = "Preset",
+			["Value"] = deckValue
 		};
+	}
+
+	/// <summary>
+	/// 给一组僵尸挂词缀。词缀数据原样写进 Spawn[].Override，由游戏自己的
+	/// TowerDefenseCharacterOverride.ExecuteCharacter 应用。
+	/// </summary>
+	private static void TryAttachZombieAffix(Dictionary spawn, PvzTrialTier cfg, int tierIndex, Random rng)
+	{
+		if (cfg.ZombieAffixChance <= 0.0 || PvzTrialConfig.ZombieAffixes.Length == 0)
+		{
+			return;
+		}
+		if (rng.NextDouble() >= cfg.ZombieAffixChance)
+		{
+			return;
+		}
+		PvzTrialAffix? affix = PickAffix(PvzTrialConfig.ZombieAffixes, tierIndex, rng);
+		if (affix == null)
+		{
+			return;
+		}
+		PvzTrialAffix value = affix.Value;
+		Dictionary overrideData = CopyDict(value.CharacterOverride);
+		AppendAffixTag(overrideData, value.Name);
+		spawn["Override"] = overrideData;
+	}
+
+	/// <summary>
+	/// 给一张植物卡挂词缀。角色侧走 Override.CharacterOverride，
+	/// 费用/冷却等走 Override 顶层字段，都是 PacketBank 原生支持的键。
+	/// </summary>
+	private static void TryAttachPlantAffix(Dictionary packetEntry, PvzTrialTier cfg, int tierIndex, Random rng)
+	{
+		if (cfg.PlantAffixChance <= 0.0 || PvzTrialConfig.PlantAffixes.Length == 0)
+		{
+			return;
+		}
+		if (rng.NextDouble() >= cfg.PlantAffixChance)
+		{
+			return;
+		}
+		PvzTrialAffix? affix = PickAffix(PvzTrialConfig.PlantAffixes, tierIndex, rng);
+		if (affix == null)
+		{
+			return;
+		}
+		PvzTrialAffix value = affix.Value;
+		Dictionary overrideData = CopyDict(value.PacketOverride);
+		Dictionary characterOverride = CopyDict(value.CharacterOverride);
+		AppendAffixTag(characterOverride, value.Name);
+		overrideData["CharacterOverride"] = characterOverride;
+		ApplyRelativeScales(overrideData, packetEntry.GetValueOrDefault("PacketName", "").AsString(), value);
+		packetEntry["Override"] = overrideData;
+	}
+
+	/// <summary>
+	/// 把词缀的相对倍率换算成游戏 Override 需要的绝对值。
+	/// 拿不到卡牌配置时跳过该字段——宁可词缀只生效角色侧，也不写错费用。
+	/// </summary>
+	private static void ApplyRelativeScales(Dictionary overrideData, string packetName, PvzTrialAffix affix)
+	{
+		if (affix.CostScale <= 0.0 && affix.CooldownScale <= 0.0)
+		{
+			return;
+		}
+		TowerDefensePacketConfig packet = TowerDefenseManager.GetPacketConfig(packetName);
+		if (!GodotObject.IsInstanceValid(packet) || !GodotObject.IsInstanceValid(packet.characterConfig))
+		{
+			return;
+		}
+		if (affix.CostScale > 0.0)
+		{
+			overrideData["Cost"] = Math.Max(0, (int)Math.Round(packet.characterConfig.cost * affix.CostScale));
+		}
+		if (affix.CooldownScale > 0.0)
+		{
+			overrideData["PacketCooldown"] = Math.Max(0.0, packet.characterConfig.packetCooldown * affix.CooldownScale);
+		}
+	}
+
+	/// <summary>
+	/// 把词缀名塞进 PropertyChange，属性名用 Godot 内置的 metadata/ 前缀，
+	/// 于是 character.Set() 会写成角色 metadata，不需要改任何游戏代码。
+	/// </summary>
+	private static void AppendAffixTag(Dictionary overrideData, string affixName)
+	{
+		Array propertyChange = overrideData.ContainsKey("PropertyChange")
+			? overrideData["PropertyChange"].AsGodotArray()
+			: new Array();
+		propertyChange.Add(new Dictionary
+		{
+			["PropertyName"] = "metadata/" + AffixMetaKey,
+			["Value"] = affixName
+		});
+		overrideData["PropertyChange"] = propertyChange;
+	}
+
+	private static PvzTrialAffix? PickAffix(PvzTrialAffix[] pool, int tierIndex, Random rng)
+	{
+		int total = 0;
+		foreach (PvzTrialAffix entry in pool)
+		{
+			if (entry.MinTier <= tierIndex)
+			{
+				total += entry.Weight;
+			}
+		}
+		if (total <= 0)
+		{
+			return null;
+		}
+		int roll = rng.Next(total);
+		foreach (PvzTrialAffix entry in pool)
+		{
+			if (entry.MinTier > tierIndex)
+			{
+				continue;
+			}
+			roll -= entry.Weight;
+			if (roll < 0)
+			{
+				return entry;
+			}
+		}
+		return null;
+	}
+
+	/// <summary>Godot 的 Dictionary 没有复制构造，这里手写浅拷贝。</summary>
+	private static Dictionary CopyDict(Dictionary source)
+	{
+		Dictionary copy = new Dictionary();
+		if (source != null)
+		{
+			foreach (System.Collections.Generic.KeyValuePair<Variant, Variant> pair in source)
+			{
+				copy[pair.Key] = pair.Value;
+			}
+		}
+		return copy;
+	}
+
+	private static Dictionary BuildSunManager(PvzTrialTier cfg)
+	{
+		Dictionary defaults = PvzTrialConfig.LevelDefaults.GetValueOrDefault("SunManager", new Dictionary()).AsGodotDictionary();
+		Dictionary sun = CopyDict(defaults);
+		sun["Begin"] = cfg.BeginSun;
+		return sun;
+	}
+
+	private static Dictionary BuildWaveManager(PvzTrialTier cfg, Array waves, Array dynamic)
+	{
+		Dictionary defaults = PvzTrialConfig.LevelDefaults.GetValueOrDefault("WaveManager", new Dictionary()).AsGodotDictionary();
+		Dictionary waveManager = CopyDict(defaults);
+		waveManager["FlagWaveInterval"] = cfg.FlagInterval;
+		waveManager["Dynamic"] = dynamic;
+		waveManager["Wave"] = waves;
+		return waveManager;
+	}
+
+	private static int ReadDynamicSlotCount()
+	{
+		Dictionary defaults = PvzTrialConfig.LevelDefaults.GetValueOrDefault("WaveManager", new Dictionary()).AsGodotDictionary();
+		int count = defaults.GetValueOrDefault("DynamicSlotCount", 0).AsInt32();
+		return count > 0 ? count : 1;
+	}
+
+	private static string ReadFlagZombie()
+	{
+		Dictionary defaults = PvzTrialConfig.LevelDefaults.GetValueOrDefault("WaveManager", new Dictionary()).AsGodotDictionary();
+		return defaults.GetValueOrDefault("FlagZombie", "").AsString();
+	}
+
+	private static string ReadChooseBankType()
+	{
+		return PvzTrialConfig.LevelDefaults.GetValueOrDefault("choosePacketBankType", "").AsString();
 	}
 
 	private static ZombieWeight[] PickPool(double progress, int slot)
 	{
-		if (progress < 0.4)
+		if (progress < PvzTrialConfig.EarlyProgress)
 		{
-			return PvzTrialData.EarlyZombies;
+			return PvzTrialConfig.EarlyZombies;
 		}
-		if (progress < 0.75)
+		if (progress < PvzTrialConfig.LateProgress)
 		{
-			return slot == 0 ? PvzTrialData.MidZombies : PvzTrialData.EarlyZombies;
+			return slot == 0 ? PvzTrialConfig.MidZombies : PvzTrialConfig.EarlyZombies;
 		}
 		return slot switch
 		{
-			0 => PvzTrialData.LateZombies,
-			1 => PvzTrialData.MidZombies,
-			_ => PvzTrialData.EarlyZombies
+			0 => PvzTrialConfig.LateZombies,
+			1 => PvzTrialConfig.MidZombies,
+			_ => PvzTrialConfig.EarlyZombies
 		};
 	}
 
 	private static int PickCost(double progress, int slot)
 	{
-		if (progress < 0.4)
+		if (progress < PvzTrialConfig.EarlyProgress)
 		{
-			return EarlyCost;
+			return PvzTrialConfig.EarlyCost;
 		}
-		if (progress < 0.75)
+		if (progress < PvzTrialConfig.LateProgress)
 		{
-			return slot == 0 ? MidCost : EarlyCost;
+			return slot == 0 ? PvzTrialConfig.MidCost : PvzTrialConfig.EarlyCost;
 		}
 		return slot switch
 		{
-			0 => LateCost,
-			1 => MidCost,
-			_ => EarlyCost
+			0 => PvzTrialConfig.LateCost,
+			1 => PvzTrialConfig.MidCost,
+			_ => PvzTrialConfig.EarlyCost
 		};
 	}
 

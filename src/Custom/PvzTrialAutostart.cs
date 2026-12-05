@@ -118,6 +118,101 @@ public static class PvzTrialAutostart
 		tree.Quit();
 	}
 
+	/// <summary>
+	/// 打印生成器写进关卡数据的词缀（数据层验证，不依赖玩家操作）。
+	/// </summary>
+	private static void ReportGeneratedAffixes(TowerDefenseLevelConfig config)
+	{
+		int zombieAffixed = 0;
+		int zombieSpawns = 0;
+		if (config.waveManager?.wave != null)
+		{
+			foreach (TowerDefenseLevelWaveConfig wave in config.waveManager.wave)
+			{
+				if (wave?.spawn == null)
+				{
+					continue;
+				}
+				foreach (TowerDefenseLevelSpawnConfig spawn in wave.spawn)
+				{
+					if (spawn == null)
+					{
+						continue;
+					}
+					zombieSpawns++;
+					if (GodotObject.IsInstanceValid(spawn.overrideVal))
+					{
+						zombieAffixed++;
+					}
+				}
+			}
+		}
+
+		int plantAffixed = 0;
+		int plantCards = 0;
+		foreach (Variant entry in config.packetBankList)
+		{
+			TowerDefenseLevelPacketConfig packet = entry.As<TowerDefenseLevelPacketConfig>();
+			if (packet == null)
+			{
+				continue;
+			}
+			plantCards++;
+			if (GodotObject.IsInstanceValid(packet.overrideVal))
+			{
+				plantAffixed++;
+				string cost = packet.overrideVal.cost != -1 ? packet.overrideVal.cost.ToString() : "-";
+				string cooldown = packet.overrideVal.packetCooldown != -1.0 ? packet.overrideVal.packetCooldown.ToString("0.##") : "-";
+				GD.Print($"[PvzTrial] card {packet.packetName} cost={cost} cooldown={cooldown} "
+					+ $"scale={packet.overrideVal.characterOverride?.scale} hp={packet.overrideVal.characterOverride?.hitpointScale}");
+			}
+		}
+		GD.Print($"[PvzTrial] generated zombieSpawns={zombieSpawns} affixed={zombieAffixed} "
+			+ $"plantCards={plantCards} affixed={plantAffixed}");
+	}
+
+	private static void ReportAffixes(SceneTree tree)
+	{
+		TowerDefenseManager manager = TowerDefenseManager.Instance;
+		if (!GodotObject.IsInstanceValid(manager) || !GodotObject.IsInstanceValid(manager.characterRegistry))
+		{
+			GD.Print("[PvzTrial] affix report: registry not present");
+			return;
+		}
+		System.Collections.Generic.List<TowerDefenseCharacter> characters = manager.characterRegistry.GetActiveCharacters();
+		int tagged = 0;
+		int total = 0;
+		System.Collections.Generic.Dictionary<string, int> counts = new();
+		if (characters != null)
+		{
+			foreach (TowerDefenseCharacter character in characters)
+			{
+				if (!GodotObject.IsInstanceValid(character) || character.isDestroy)
+				{
+					continue;
+				}
+				total++;
+				if (!character.HasMeta(PvzTrialLevelGenerator.AffixMetaKey))
+				{
+					continue;
+				}
+				string name = character.GetMeta(PvzTrialLevelGenerator.AffixMetaKey, "").AsString();
+				if (string.IsNullOrEmpty(name))
+				{
+					continue;
+				}
+				tagged++;
+				counts.TryGetValue(name, out int existing);
+				counts[name] = existing + 1;
+			}
+		}
+		GD.Print($"[PvzTrial] affix report characters={total} tagged={tagged} layer={GodotObject.IsInstanceValid(PvzTrialAffixTagLayer.Current)}");
+		foreach (System.Collections.Generic.KeyValuePair<string, int> pair in counts)
+		{
+			GD.Print($"[PvzTrial] affix {pair.Key} x{pair.Value}");
+		}
+	}
+
 	private static async void Run(int seed, int tier, double reportSeconds)
 	{
 		SceneTree tree = Engine.GetMainLoop() as SceneTree;
@@ -130,7 +225,10 @@ public static class PvzTrialAutostart
 		GD.Print($"[PvzTrial] autostart seed={seed} tier={tier} map={config.map} "
 			+ $"waves={config.waveManager?.wave?.Count ?? 0} sun={config.sunManager?.begin} "
 			+ $"bank={config.packetBankMethod}");
+		ReportGeneratedAffixes(config);
 		SceneManager.Instance.ChangeScene("TowerDefense");
+		// 标签层在场景切换后挂载；Ensure 内部用 CallDeferred，等 CurrentScene 就位。
+		PvzTrialAffixTagLayer.Ensure();
 
 		if (reportSeconds <= 0.0 || tree == null)
 		{
@@ -148,6 +246,7 @@ public static class PvzTrialAutostart
 		{
 			GD.Print("[PvzTrial] report: wave feature not present");
 		}
+		ReportAffixes(tree);
 		tree.Quit();
 	}
 }

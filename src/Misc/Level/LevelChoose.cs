@@ -455,6 +455,7 @@ public class LevelChoose : Control
 				Global.Instance.isEditor = false;
 				GD.Print($"[PvzTrial] seed={trialSeed} tier={trialTier} map={trialConfig.map} waves={trialConfig.waveManager?.wave?.Count ?? 0}");
 				SceneManager.Instance.ChangeScene("TowerDefense");
+				PvzCustom.PvzTrialAffixTagLayer.Ensure();
 				break;
 			}
 			GameSaveManager.Instance.SetKeyValue($"AdventureChapter{currentChapterIndex + 1}Index", id);
